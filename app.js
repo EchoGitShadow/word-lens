@@ -19,6 +19,7 @@
   const CAPTURE_MAX_SIDE = 3840;
   const SHOW_ALL_KEY = "word-lens-show-all";
   const MODE_KEY = "word-lens-mode";
+  const CLOSE_UP_KEY = "word-lens-close-up";
   const CACHE_KEY = "word-lens-def-cache-v2";
   const CACHE_LIMIT = 80;
   const TARGET_CAP_HEIGHT = 30;
@@ -57,7 +58,9 @@
   const modeToggle = $("mode-toggle");
   const modePhotoBtn = $("mode-photo");
   const modeLiveBtn = $("mode-live");
-  const distanceHint = $("distance-hint");
+  const previewTools = $("preview-tools");
+  const closeUpBtn = $("close-up");
+  const viewEl = $("view");
 
   let stream = null;
   let busy = false;
@@ -84,6 +87,10 @@
   let liveStable = { word: "", count: 0 };
   let liveLineHeight = 0;
   let lastLiveResult = null;
+  let closeUp = false;
+  let viewScale = 1;
+  let viewX = 0;
+  let viewY = 0;
 
   try {
     showAll = localStorage.getItem(SHOW_ALL_KEY) === "1";
@@ -95,6 +102,12 @@
     scanMode = localStorage.getItem(MODE_KEY) === "live" ? "live" : "photo";
   } catch (err) {
     scanMode = "photo";
+  }
+
+  try {
+    closeUp = localStorage.getItem(CLOSE_UP_KEY) === "1";
+  } catch (err) {
+    closeUp = false;
   }
 
   try {
@@ -154,37 +167,71 @@
     }
   }
 
-  function scoreCameraLabel(label) {
+  function isVirtualCameraLabel(label) {
+    const l = String(label || "").toLowerCase();
+    return /\bdual\b|\btriple\b|desk\s*view/.test(l);
+  }
+
+  function isUltraWideLabel(label) {
+    const l = String(label || "").toLowerCase();
+    return /ultra\s*wide/.test(l);
+  }
+
+  function isFrontCameraLabel(label) {
+    return /front|user|selfie|true.?depth|continuity/.test(String(label || "").toLowerCase());
+  }
+
+  function scoreCameraLabel(label, options) {
     const l = String(label || "").toLowerCase().trim();
+    const wantClose = !!(options && options.closeUp);
     if (!l) return 0;
-    if (/front|user|selfie|true.?depth|continuity/.test(l)) return -50;
-    if (/ultra\s*wide/.test(l)) return -20;
+    if (isFrontCameraLabel(l)) return -50;
+    // Virtual multi-cams auto-switch lenses on iPhone. Never pick them.
+    if (isVirtualCameraLabel(l)) return -100;
+    if (wantClose) {
+      if (isUltraWideLabel(l) && /back/.test(l)) return 50;
+      if (isUltraWideLabel(l)) return 40;
+      if (l === "back camera") return 15;
+      if (/\bback camera\b/.test(l) && !/dual|triple|ultra|tele/.test(l.replace("back camera", ""))) return 14;
+      if (/back/.test(l) && /camera/.test(l) && !/ultra|front|tele/.test(l)) return 12;
+      return 0;
+    }
+    if (isUltraWideLabel(l)) return -20;
     if (/tele(photo)?/.test(l)) return 5;
-    if (/dual|triple|desk\s*view/.test(l)) return -10;
     if (l === "back camera") return 40;
     if (/\bback camera\b/.test(l) && !/dual|triple|ultra|tele/.test(l.replace("back camera", ""))) return 35;
-    if (/back/.test(l) && /camera/.test(l) && !/dual|triple|ultra|front/.test(l)) return 20;
+    if (/back/.test(l) && /camera/.test(l) && !/ultra|front/.test(l)) return 20;
     return 0;
   }
 
-  async function preferBackWideDevice() {
+  function pickCameraDevice(devices, options) {
+    const videos = (devices || []).filter((d) => d && (d.kind === "videoinput" || !d.kind) && (d.deviceId || d.label));
+    let best = null;
+    let bestScore = 0;
+    for (const device of videos) {
+      const score = scoreCameraLabel(device.label, options);
+      if (score > bestScore) {
+        bestScore = score;
+        best = device;
+      }
+    }
+    if (!best || bestScore < 12) return null;
+    if (isVirtualCameraLabel(best.label)) return null;
+    return best;
+  }
+
+  async function preferCameraDevice(options) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return null;
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
-      const videos = devices.filter((d) => d && d.kind === "videoinput" && d.deviceId);
-      let best = null;
-      let bestScore = 0;
-      for (const device of videos) {
-        const score = scoreCameraLabel(device.label);
-        if (score > bestScore) {
-          bestScore = score;
-          best = device;
-        }
-      }
-      return bestScore >= 20 ? best : null;
+      return pickCameraDevice(devices, options || { closeUp });
     } catch (err) {
       return null;
     }
+  }
+
+  async function preferBackWideDevice() {
+    return preferCameraDevice({ closeUp: false });
   }
 
   function cameraConstraints(deviceId) {
@@ -218,12 +265,6 @@
 
   async function startCamera() {
     stopCamera();
-    let preferred = null;
-    try {
-      preferred = await preferBackWideDevice();
-    } catch (err) {
-      preferred = null;
-    }
     const openStream = async (deviceId) => {
       try {
         return await navigator.mediaDevices.getUserMedia(cameraConstraints(deviceId));
@@ -238,27 +279,27 @@
         throw err;
       }
     };
+    let preferred = null;
     try {
-      stream = await openStream(preferred && preferred.deviceId);
+      preferred = await preferCameraDevice({ closeUp });
     } catch (err) {
-      throw err;
+      preferred = null;
     }
-    // After the first permission grant, iOS fills in device labels. Switch
-    // to the physical 1x wide camera if the virtual multi-cam was chosen.
-    if (!preferred) {
-      const found = await preferBackWideDevice();
-      if (found && found.deviceId) {
-        const currentId = stream.getVideoTracks()[0] && stream.getVideoTracks()[0].getSettings
-          ? stream.getVideoTracks()[0].getSettings().deviceId
-          : "";
-        if (currentId !== found.deviceId) {
-          try {
-            const locked = await openStream(found.deviceId);
-            for (const track of stream.getTracks()) track.stop();
-            stream = locked;
-          } catch (err) {
-            // Keep the stream we already have.
-          }
+    stream = await openStream(preferred && preferred.deviceId);
+    // After permission, iOS fills in device labels. Switch to the physical
+    // ultra-wide (Close up) or 1x wide camera, and leave any virtual multi-cam.
+    const found = await preferCameraDevice({ closeUp });
+    if (found && found.deviceId) {
+      const track = stream.getVideoTracks()[0];
+      const currentId = track && track.getSettings ? track.getSettings().deviceId : "";
+      const currentLabel = (track && track.label) || "";
+      if (currentId !== found.deviceId || isVirtualCameraLabel(currentLabel)) {
+        try {
+          const locked = await openStream(found.deviceId);
+          for (const stopped of stream.getTracks()) stopped.stop();
+          stream = locked;
+        } catch (err) {
+          // Keep the stream we already have.
         }
       }
     }
@@ -1188,10 +1229,20 @@
 
   function scaleFactorsForCap(prepared, capHeight, lineCount) {
     const factors = [1];
-    // A many-line page is not a close-up; a wild cap estimate is usually merged lines.
-    if ((lineCount || 0) >= 8) return factors;
-    if (!capHeight || capHeight <= CAP_HEIGHT_MAX) return factors;
     const longSide = Math.max(prepared.canvas.width, prepared.canvas.height);
+    const dense = (lineCount || 0) >= 8;
+    // Ultra-wide close-ups make letters look small; bump them toward the OCR sweet spot.
+    if (capHeight > 0 && capHeight < 22) {
+      let factor = TARGET_CAP_HEIGHT / capHeight;
+      const maxLong = dense ? 2600 : 2800;
+      if (longSide * factor > maxLong) factor = maxLong / longSide;
+      if (factor > 1.85) factor = 1.85;
+      if (factor >= 1.12) factors.unshift(Math.round(factor * 1000) / 1000);
+      if (dense) return factors;
+    }
+    // A many-line page is not a giant-letter close-up; a wild cap estimate is usually merged lines.
+    if (dense) return factors;
+    if (!capHeight || capHeight <= CAP_HEIGHT_MAX) return factors;
     let factor = TARGET_CAP_HEIGHT / capHeight;
     if (longSide * factor < 480) factor = 480 / longSide;
     if (capHeight * factor > 45) {
@@ -1593,7 +1644,7 @@
     loadingText.textContent = "Finding orientation…";
     const rawLineAngle = findLineAngle(prepared.canvas);
     const folded = ((rawLineAngle % 180) + 180) % 180;
-    const nearCardinal90 = Math.abs(folded - 90) <= 18;
+    const nearCardinal90 = Math.abs(folded - 90) <= 8;
     const nearUpright = Math.min(folded, 180 - folded) < 3;
     // Ignore messy mid-range skew on curved book pages, but keep 90° turns.
     const lineAngle = densePage && !nearUpright && !nearCardinal90 ? 0 : rawLineAngle;
@@ -1685,20 +1736,196 @@
   }
 
   function containedRect() {
-    const stage = frame.parentElement.getBoundingClientRect();
+    // Use the untransformed host size so zoom/pan on #view does not shift boxes.
+    const host = viewEl || frame.parentElement;
+    const stageW = host.clientWidth || 1;
+    const stageH = host.clientHeight || 1;
     const natW = frame.width || 1;
     const natH = frame.height || 1;
-    const scale = Math.min(stage.width / natW, stage.height / natH);
+    const scale = Math.min(stageW / natW, stageH / natH);
     const width = natW * scale;
     const height = natH * scale;
     return {
-      left: (stage.width - width) / 2,
-      top: (stage.height - height) / 2,
+      left: (stageW - width) / 2,
+      top: (stageH - height) / 2,
       width,
       height,
       natW,
       natH,
     };
+  }
+
+  const VIEW_MIN = 1;
+  const VIEW_MAX = 4.5;
+  const viewPointers = new Map();
+  let viewMoved = false;
+  let viewPinching = false;
+  let viewStartDist = 0;
+  let lastViewTap = { t: 0, x: 0, y: 0 };
+  let suppressBoxClick = false;
+
+  function resetViewTransform() {
+    viewScale = 1;
+    viewX = 0;
+    viewY = 0;
+    viewPointers.clear();
+    viewMoved = false;
+    viewPinching = false;
+    if (viewEl) viewEl.style.transform = "";
+  }
+
+  function applyViewTransform() {
+    if (!viewEl) return;
+    if (viewScale <= VIEW_MIN + 0.001 && Math.abs(viewX) < 0.5 && Math.abs(viewY) < 0.5) {
+      viewScale = 1;
+      viewX = 0;
+      viewY = 0;
+      viewEl.style.transform = "";
+      return;
+    }
+    viewEl.style.transform = `translate(${viewX}px, ${viewY}px) scale(${viewScale})`;
+  }
+
+  function clampViewTransform() {
+    if (viewScale <= VIEW_MIN + 0.001) {
+      viewScale = VIEW_MIN;
+      viewX = 0;
+      viewY = 0;
+      return;
+    }
+    const host = viewEl || frame.parentElement;
+    const w = host.clientWidth || 1;
+    const h = host.clientHeight || 1;
+    const minX = w - w * viewScale;
+    const minY = h - h * viewScale;
+    viewX = Math.min(0, Math.max(minX, viewX));
+    viewY = Math.min(0, Math.max(minY, viewY));
+  }
+
+  function stagePoint(clientX, clientY) {
+    const host = $("stage") || viewEl;
+    const rect = host.getBoundingClientRect();
+    return { x: clientX - rect.left, y: clientY - rect.top };
+  }
+
+  function zoomViewTo(nextScale, clientX, clientY) {
+    const pt = stagePoint(clientX, clientY);
+    const contentX = (pt.x - viewX) / viewScale;
+    const contentY = (pt.y - viewY) / viewScale;
+    viewScale = Math.max(VIEW_MIN, Math.min(VIEW_MAX, nextScale));
+    viewX = pt.x - contentX * viewScale;
+    viewY = pt.y - contentY * viewScale;
+    clampViewTransform();
+    applyViewTransform();
+  }
+
+  function setViewTransform(scale, x, y) {
+    viewScale = Math.max(VIEW_MIN, Math.min(VIEW_MAX, Number(scale) || 1));
+    viewX = Number(x) || 0;
+    viewY = Number(y) || 0;
+    clampViewTransform();
+    applyViewTransform();
+    return { scale: viewScale, x: viewX, y: viewY };
+  }
+
+  function pointerDistance() {
+    const pts = [...viewPointers.values()];
+    if (pts.length < 2) return 0;
+    return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+  }
+
+  function pointerMidpoint() {
+    const pts = [...viewPointers.values()];
+    return { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+  }
+
+  function viewCanZoom() {
+    return document.body.classList.contains("frozen") && viewEl && !sheetIsOpen();
+  }
+
+  function onViewPointerDown(ev) {
+    if (!viewCanZoom()) return;
+    if (ev.pointerType === "mouse" && ev.button !== 0) return;
+    viewPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (viewPointers.size === 1) {
+      viewMoved = false;
+      viewPinching = false;
+    }
+    if (viewPointers.size === 2) {
+      viewPinching = true;
+      viewMoved = true;
+      suppressBoxClick = true;
+      viewStartDist = pointerDistance() || 1;
+      try { viewEl.setPointerCapture(ev.pointerId); } catch (err) {}
+    } else {
+      try { viewEl.setPointerCapture(ev.pointerId); } catch (err) {}
+    }
+  }
+
+  function onViewPointerMove(ev) {
+    if (!viewPointers.has(ev.pointerId)) return;
+    const prev = viewPointers.get(ev.pointerId);
+    viewPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (viewPointers.size >= 2) {
+      ev.preventDefault();
+      const dist = pointerDistance();
+      if (!viewStartDist) viewStartDist = dist || 1;
+      const mid = pointerMidpoint();
+      if (dist > 0 && viewStartDist > 0) {
+        zoomViewTo(viewScale * (dist / viewStartDist), mid.x, mid.y);
+        viewStartDist = dist;
+      }
+      viewPinching = true;
+      viewMoved = true;
+      suppressBoxClick = true;
+      return;
+    }
+    if (viewScale > 1.02) {
+      const dx = ev.clientX - prev.x;
+      const dy = ev.clientY - prev.y;
+      if (Math.hypot(dx, dy) > 2 || viewMoved) {
+        ev.preventDefault();
+        viewX += dx;
+        viewY += dy;
+        clampViewTransform();
+        applyViewTransform();
+        viewMoved = true;
+        if (Math.hypot(dx, dy) > 6) suppressBoxClick = true;
+      }
+    }
+  }
+
+  function onViewPointerUp(ev) {
+    if (!viewPointers.has(ev.pointerId)) return;
+    const pt = viewPointers.get(ev.pointerId);
+    viewPointers.delete(ev.pointerId);
+    try { viewEl.releasePointerCapture(ev.pointerId); } catch (err) {}
+    if (viewPointers.size < 2) viewStartDist = 0;
+    if (viewPointers.size === 0 && !viewPinching && !viewMoved) {
+      const now = Date.now();
+      const dist = Math.hypot((pt && pt.x || ev.clientX) - lastViewTap.x, (pt && pt.y || ev.clientY) - lastViewTap.y);
+      if (now - lastViewTap.t < 280 && dist < 30) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        suppressBoxClick = true;
+        if (viewScale > 1.05) resetViewTransform();
+        else zoomViewTo(2.4, ev.clientX, ev.clientY);
+        lastViewTap = { t: 0, x: 0, y: 0 };
+        setTimeout(() => { suppressBoxClick = false; }, 320);
+        return;
+      }
+      lastViewTap = { t: now, x: ev.clientX, y: ev.clientY };
+    }
+    if (viewPointers.size === 0) {
+      viewPinching = false;
+      if (viewMoved) setTimeout(() => { suppressBoxClick = false; viewMoved = false; }, 250);
+    }
+  }
+
+  function onViewClickCapture(ev) {
+    if (!suppressBoxClick) return;
+    ev.preventDefault();
+    ev.stopPropagation();
   }
 
   function syncOverlay() {
@@ -1729,6 +1956,7 @@
       el.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        if (suppressBoxClick) return;
         selectWord(el, item);
       });
       boxesEl.appendChild(el);
@@ -2385,6 +2613,7 @@
     hide(boxesEl);
     boxesEl.innerHTML = "";
     lastWords = [];
+    resetViewTransform();
     setMode("frozen");
     hide(shutter);
     show(retake);
@@ -2458,6 +2687,7 @@
 
   async function onRetake() {
     if (busy) return;
+    resetViewTransform();
     closeSheet(true);
     hide(boxesEl);
     boxesEl.innerHTML = "";
@@ -2553,19 +2783,54 @@
     if (livePill) hide(livePill);
   }
 
+  function persistCloseUp() {
+    try {
+      localStorage.setItem(CLOSE_UP_KEY, closeUp ? "1" : "0");
+    } catch (err) {
+      // ignore
+    }
+  }
+
+  function applyCloseUpUi() {
+    if (closeUpBtn) closeUpBtn.setAttribute("aria-pressed", closeUp ? "true" : "false");
+  }
+
+  async function setCloseUp(on, options) {
+    const next = !!on;
+    const restart = !options || options.restart !== false;
+    if (next === closeUp) {
+      applyCloseUpUi();
+      return;
+    }
+    closeUp = next;
+    persistCloseUp();
+    applyCloseUpUi();
+    if (!restart) return;
+    if (!document.body.classList.contains("live") || !navigator.mediaDevices) return;
+    if (busy) return;
+    busy = true;
+    try {
+      await startCamera();
+    } catch (err) {
+      console.error(err);
+      showToast("Couldn’t switch the camera.");
+    } finally {
+      busy = false;
+    }
+  }
+
   function applyScanModeUi() {
     const previewing = document.body.classList.contains("live");
     const scanning = previewing && scanMode === "live";
     if (modePhotoBtn) modePhotoBtn.setAttribute("aria-pressed", scanMode === "photo" ? "true" : "false");
     if (modeLiveBtn) modeLiveBtn.setAttribute("aria-pressed", scanMode === "live" ? "true" : "false");
-    if (modeToggle) {
-      if (previewing) show(modeToggle);
-      else hide(modeToggle);
+    applyCloseUpUi();
+    if (previewTools) {
+      if (previewing) show(previewTools);
+      else hide(previewTools);
     }
-    if (distanceHint) {
-      if (previewing) show(distanceHint);
-      else hide(distanceHint);
-    }
+    if (modeToggle) show(modeToggle);
+    if (closeUpBtn) show(closeUpBtn);
     if (scanning) {
       hide(shutter);
       hide(steadyHint);
@@ -2838,6 +3103,20 @@
   toggleCommon.addEventListener("click", () => setShowAll(!showAll));
   if (modePhotoBtn) modePhotoBtn.addEventListener("click", () => setScanMode("photo"));
   if (modeLiveBtn) modeLiveBtn.addEventListener("click", () => setScanMode("live"));
+  if (closeUpBtn) closeUpBtn.addEventListener("click", () => setCloseUp(!closeUp));
+  if (viewEl) {
+    viewEl.addEventListener("pointerdown", onViewPointerDown);
+    viewEl.addEventListener("pointermove", onViewPointerMove);
+    viewEl.addEventListener("pointerup", onViewPointerUp);
+    viewEl.addEventListener("pointercancel", onViewPointerUp);
+    viewEl.addEventListener("click", onViewClickCapture, true);
+    viewEl.addEventListener("wheel", (ev) => {
+      if (!viewCanZoom()) return;
+      ev.preventDefault();
+      const next = viewScale * (ev.deltaY > 0 ? 0.9 : 1.12);
+      zoomViewTo(next, ev.clientX, ev.clientY);
+    }, { passive: false });
+  }
   if (livePill) livePill.addEventListener("click", onLivePillClick);
   fileInput.addEventListener("change", onFileChange);
   $("sheet-close").addEventListener("click", () => closeSheet());
@@ -2878,12 +3157,30 @@
   updateToggleLabel();
   startKnownWordsLoad();
 
+  applyCloseUpUi();
+
   window.__wordLensTest = {
     isKnownWord,
+    isVirtualCameraLabel,
+    isUltraWideLabel,
+    scoreCameraLabel,
+    pickCameraDevice,
     setScanMode,
     getScanMode() {
       return scanMode;
     },
+    getCloseUp() {
+      return closeUp;
+    },
+    setCloseUp(on) {
+      return setCloseUp(on, { restart: false });
+    },
+    getViewTransform() {
+      return { scale: viewScale, x: viewX, y: viewY };
+    },
+    setViewTransform,
+    resetViewTransform,
+    zoomViewTo,
     async recognizeLiveRegion(blob, cx, cy) {
       const url = URL.createObjectURL(blob);
       try {
@@ -2940,6 +3237,8 @@
         orientation: lastOrientation,
         frame: { width: frame.width, height: frame.height },
         commonCount: commonWords.size,
+        closeUp,
+        view: { scale: viewScale, x: viewX, y: viewY },
       };
     },
   };

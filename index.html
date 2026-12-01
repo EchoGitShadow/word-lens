@@ -23,8 +23,10 @@
   <div id="app">
     <div id="stage">
       <video id="preview" autoplay muted playsinline webkit-playsinline></video>
-      <canvas id="frame" aria-hidden="true"></canvas>
-      <div id="boxes" hidden></div>
+      <div id="view">
+        <canvas id="frame" aria-hidden="true"></canvas>
+        <div id="boxes" hidden></div>
+      </div>
     </div>
 
     <div id="start" class="overlay panel">
@@ -54,16 +56,17 @@
     </button>
 
     <div id="controls" hidden>
-      <div id="mode-toggle">
-        <button id="mode-photo" type="button" aria-pressed="true">Photo</button>
-        <button id="mode-live" type="button" aria-pressed="false">Live</button>
+      <div id="preview-tools">
+        <div id="mode-toggle">
+          <button id="mode-photo" type="button" aria-pressed="true">Photo</button>
+          <button id="mode-live" type="button" aria-pressed="false">Live</button>
+        </div>
+        <button id="close-up" type="button" aria-pressed="false">Close up</button>
       </div>
       <button id="shutter" type="button" aria-label="Capture"></button>
       <button id="retake" type="button" hidden>Retake</button>
       <button id="toggle-common" type="button" hidden aria-pressed="false">Show all</button>
     </div>
-    <p id="distance-hint" hidden>Hold a bit farther back</p>
-
     <div id="sheet" hidden>
       <div id="sheet-backdrop"></div>
       <div id="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-word">

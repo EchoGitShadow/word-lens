@@ -1,4 +1,4 @@
-const CACHE = "word-lens-v7";
+const CACHE = "word-lens-v8";
 const SHELL = [
   "./",
   "./index.html",

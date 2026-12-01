@@ -46,6 +46,16 @@ html, body {
   background: #000;
 }
 
+#view {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+}
+
+body.frozen #view {
+  touch-action: none;
+}
+
 #preview,
 #frame {
   position: absolute;
@@ -73,6 +83,7 @@ body.frozen #frame {
   top: 0;
   left: 0;
   pointer-events: none;
+  z-index: 2;
 }
 
 .word-box {
@@ -282,10 +293,21 @@ button {
   border-color: rgba(232, 197, 114, 0.5);
 }
 
-#mode-toggle {
+#preview-tools {
   grid-column: 1;
   justify-self: start;
   margin-left: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+#preview-tools[hidden] {
+  display: none;
+}
+
+#mode-toggle {
   display: flex;
   padding: 3px;
   border-radius: 999px;
@@ -313,28 +335,30 @@ button {
   display: none;
 }
 
-body.frozen #mode-toggle,
-body.frozen #distance-hint {
+body.frozen #preview-tools {
   display: none;
 }
 
-#distance-hint {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: calc(92px + var(--safe-b));
-  margin: 0;
-  text-align: center;
-  color: rgba(244, 241, 234, 0.72);
-  font-size: 0.82rem;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-  pointer-events: none;
-  z-index: 14;
-  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.6);
+#close-up {
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  color: rgba(244, 241, 234, 0.8);
+  font-size: 0.8rem;
+  font-weight: 600;
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
-#distance-hint[hidden] {
+#close-up[aria-pressed="true"] {
+  background: rgba(232, 197, 114, 0.28);
+  color: var(--ink);
+  border-color: rgba(232, 197, 114, 0.5);
+}
+
+#close-up[hidden] {
   display: none;
 }
 
